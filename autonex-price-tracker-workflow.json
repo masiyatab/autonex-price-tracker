@@ -1,0 +1,495 @@
+{
+  "name": "AutoNEX AI price tracker",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -96,
+        0
+      ],
+      "id": "e2c5bd86-ab27-447c-a201-62d7ffeeb515",
+      "name": "When clicking ‘Execute workflow'"
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter(item => String(item.json.active).toUpperCase() === 'TRUE');"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        344,
+        140
+      ],
+      "id": "10ab320f-2ba8-459f-9128-ca423bc22817",
+      "name": "Filter Active Examples"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        384,
+        256
+      ],
+      "id": "6eb8f5a7-54f4-48ec-b5bb-1b0e2f0bf8a7",
+      "name": "Google Gemini Chat Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "g5r5eSfw3HvNKtQX",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"status\": {\n      \"type\": \"string\",\n      \"enum\": [\"matched\", \"needs_review\", \"failed\"]\n    },\n    \"confidence\": {\n      \"type\": \"number\",\n      \"minimum\": 0,\n      \"maximum\": 1\n    },\n    \"reason\": {\n      \"type\": \"string\"\n    }\n  },\n  \"required\": [\"status\", \"confidence\", \"reason\"],\n  \"additionalProperties\": false\n}\n\t"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        576,
+        208
+      ],
+      "id": "8edc4a29-5a2a-4856-bd17-e5d272a58be6",
+      "name": "Structured Output Parser"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": []
+        },
+        "batching": {
+          "batchSize": 1,
+          "delayBetweenBatches": 15000
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        560,
+        0
+      ],
+      "id": "ddff993f-9a20-4523-8ab5-c48c1d5e27e8",
+      "name": "Gemini AI - Product Matching"
+    },
+    {
+      "parameters": {
+        "jsCode": "const originals = $('4. Code - Clean Price & Build Prompt').all();\nreturn $input.all().map((item, index) => {\n  const original = originals[index]?.json ?? {};\n  let ai = item.json.output ?? item.json;\n  if (typeof ai === 'string') { try { ai = JSON.parse(ai); } catch { ai = {}; } }\n  let status = ai.status;\n  let confidence = Number(ai.confidence);\n  if (!Number.isFinite(confidence)) confidence = 0;\n  confidence = Math.max(0, Math.min(1, confidence));\n  let reason = String(ai.reason ?? '');\n  if (!original.found_title) { status = 'failed'; reason = 'Listing title was empty, so matching could not run.'; }\n  else if (!['matched','needs_review','failed'].includes(status)) { status = 'failed'; reason = 'AI returned an unexpected status.'; }\n  else if (status === 'matched' && confidence < 0.85) { status = 'needs_review'; reason = reason + ' Confidence was below 0.85, so it needs review.'; }\n  const { prompt, ...rest } = original;\n  return { json: { ...rest, status, confidence, reason } };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -32
+      ],
+      "id": "92419d54-d15e-4332-a39d-fac85ab0a77c",
+      "name": "Parse AI JSON & Final Status"
+    },
+    {
+      "parameters": {
+        "jsCode": "function cleanPrice(value) {\n  if (value === null || value === undefined || value === '') return null;\n  const n = Number(String(value).replace(/[^0-9.]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\nreturn $input.all().map(item => {\n  const j = item.json;\n  const price = cleanPrice(j.price);\n  const shipping = cleanPrice(j.shipping) ?? 0;\n  const total_price = price === null ? null : Math.round((price + shipping) * 100) / 100;\n  const prompt = [\n    'You verify whether a marketplace listing is exactly the same product as the target product.',\n    '',\n    'Target product: ' + (j.target_name ?? ''),\n    'Listing title: ' + (j.found_title ?? ''),\n    'Listing details: ' + (j.found_specs ?? ''),\n    '',\n    'Rules:',\n    '- Brand, model and every key specification in the target (RAM, storage, size, capacity, version, pack quantity) must match.',\n    '- If everything matches, status is \"matched\".',\n    '- If a key detail is missing or unclear, status is \"needs_review\". Never guess.',\n    '- If the listing is clearly a different model or specification, status is \"needs_review\" and the reason must say what differs, so a human can reject it.',\n    '- If the listing title is empty or the data is unusable, status is \"failed\".',\n    '- Ignore price, seller name, delivery offers and marketing words.',\n    '- confidence is a number from 0 to 1.',\n    '- reason is one short sentence naming the deciding detail.'\n  ].join('\\n');\n  return { json: { ...j, price_clean: price, shipping_clean: shipping, total_price, prompt } };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        192
+      ],
+      "id": "28148b73-a94f-4d9d-9432-50a8d345e85f",
+      "name": "4. Code - Clean Price & Build Prompt"
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "1wxbwn0LMfYY-znAlWDSM88tf2xCdZtrC2WgvAtagojM",
+          "mode": "list",
+          "cachedResultName": "AutoNEX AI Price Tracker Database"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 2118462332,
+          "mode": "list",
+          "cachedResultName": "Test_Examples"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        124,
+        140
+      ],
+      "id": "4485df43-e87d-4f36-a7f3-10b4682f824a",
+      "name": "Read Test Examples from Sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "5DIfbF4enJ6ejl5s",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1wxbwn0LMfYY-znAlWDSM88tf2xCdZtrC2WgvAtagojM",
+          "mode": "list",
+          "cachedResultName": "AutoNEX AI Price Tracker Database",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1wxbwn0LMfYY-znAlWDSM88tf2xCdZtrC2WgvAtagojM/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 309553559,
+          "mode": "list",
+          "cachedResultName": "Price_History",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1wxbwn0LMfYY-znAlWDSM88tf2xCdZtrC2WgvAtagojM/edit#gid=309553559"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "checked_at": "={{ $now.toISODate() }}",
+            "target_name": "={{ $json.target_name }}",
+            "found_title": "={{ $json.found_title }}",
+            "found_specs": "={{ $json.found_specs }}",
+            "price": "={{ $json.price_clean }}",
+            "shipping": "={{ $json.shipping_clean }}",
+            "total_price": "={{ $json.total_price }}",
+            "stock": "={{ $json.stock }}",
+            "url": "={{ $json.url }}",
+            "status": "={{ $json.status }}",
+            "confidence": "={{ $json.confidence }}",
+            "reason": "={{ $json.reason }}"
+          },
+          "schema": [
+            {
+              "id": "record_id",
+              "displayName": "record_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "checked_at",
+              "displayName": "checked_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "product_id",
+              "displayName": "product_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "target_name",
+              "displayName": "target_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "shop_name",
+              "displayName": "shop_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "found_title",
+              "displayName": "found_title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "found_specs",
+              "displayName": "found_specs",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "price",
+              "displayName": "price",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "shipping",
+              "displayName": "shipping",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "total_price",
+              "displayName": "total_price",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "stock",
+              "displayName": "stock",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "url",
+              "displayName": "url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confidence",
+              "displayName": "confidence",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1216,
+        256
+      ],
+      "id": "696f3b15-d135-4e82-8f14-3320e6a214ae",
+      "name": "Save to Price History",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "5DIfbF4enJ6ejl5s",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $('Parse AI JSON & Final Status').all();\nconst color = s => s === 'matched' ? '#1a9e54' : s === 'needs_review' ? '#d98a00' : '#d93a3a';\nconst rows = items.map((item, i) => {\n  const j = item.json;\n  return `<tr>\n    <td style=\"padding:8px;border-bottom:1px solid #e3e3e3\">${i + 1}</td>\n    <td style=\"padding:8px;border-bottom:1px solid #e3e3e3\">${j.target_name}</td>\n    <td style=\"padding:8px;border-bottom:1px solid #e3e3e3;color:${color(j.status)};font-weight:bold\">${j.status}</td>\n    <td style=\"padding:8px;border-bottom:1px solid #e3e3e3\">${j.confidence}</td>\n    <td style=\"padding:8px;border-bottom:1px solid #e3e3e3\">${j.total_price ?? 'N/A'}</td>\n  </tr>`;\n}).join('');\nconst counts = items.reduce((a, item) => { a[item.json.status] = (a[item.json.status] || 0) + 1; return a; }, {});\nconst message = `\n<div style=\"font-family:Arial,sans-serif;color:#222;max-width:720px\">\n  <h2 style=\"margin-bottom:4px\">AutoNEX AI Product Matching Report</h2>\n  <p style=\"color:#666;margin-top:0\">AI যাচাইয়ের ফলাফল</p>\n  <table style=\"border-collapse:collapse;width:100%;font-size:14px\">\n    <thead><tr style=\"background:#f2f5f9;text-align:left\">\n      <th style=\"padding:8px;border-bottom:2px solid #d7dee8\">নং</th>\n      <th style=\"padding:8px;border-bottom:2px solid #d7dee8\">পণ্য</th>\n      <th style=\"padding:8px;border-bottom:2px solid #d7dee8\">ফলাফল</th>\n      <th style=\"padding:8px;border-bottom:2px solid #d7dee8\">নিশ্চয়তা</th>\n      <th style=\"padding:8px;border-bottom:2px solid #d7dee8\">মোট দাম</th>\n    </tr></thead>\n    <tbody>${rows}</tbody>\n  </table>\n  <p style=\"color:#555\">সারসংক্ষেপ: matched ${counts.matched || 0}টি, needs_review ${counts.needs_review || 0}টি, failed ${counts.failed || 0}টি</p>\n</div>`;\nreturn [{ json: { subject: 'AutoNEX AI Price Tracker Report', message } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1456,
+        256
+      ],
+      "id": "5342dee1-dcce-48c8-81e3-27314395df35",
+      "name": "Build Email Report"
+    },
+    {
+      "parameters": {
+        "sendTo": "",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.message }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1696,
+        256
+      ],
+      "id": "051262f9-200e-48ad-b6aa-49f65d1a9548",
+      "name": "Send Email Report",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "LZb9kkdVc17Gcfg2",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Gemini AI - Product Matching",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Gemini AI - Product Matching",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini AI - Product Matching": {
+      "main": [
+        [
+          {
+            "node": "Parse AI JSON & Final Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI JSON & Final Status": {
+      "main": [
+        [
+          {
+            "node": "Save to Price History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Code - Clean Price & Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "Gemini AI - Product Matching",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Active Examples": {
+      "main": [
+        [
+          {
+            "node": "4. Code - Clean Price & Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When clicking ‘Execute workflow'": {
+      "main": [
+        [
+          {
+            "node": "Read Test Examples from Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Test Examples from Sheet": {
+      "main": [
+        [
+          {
+            "node": "Filter Active Examples",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Price History": {
+      "main": [
+        [
+          {
+            "node": "Build Email Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Email Report": {
+      "main": [
+        [
+          {
+            "node": "Send Email Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "e606ea9f-955b-44dc-965c-3e0b15d3ce2e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "324e5a8b35afa28d4f2e3591b349ce66de5f1e31d94e5ed1769ff5173ee0697a"
+  },
+  "nodeGroups": [],
+  "id": "hxQ2WjCKh2EVb43Q",
+  "tags": []
+}
